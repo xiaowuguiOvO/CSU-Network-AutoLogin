@@ -103,6 +103,12 @@ def get_all_portal_defaults() -> list[PortalDefaults]:
     return list(_PORTAL_DEFAULTS.values())
 
 
+def create_direct_session() -> requests.Session:
+    session = requests.Session()
+    session.trust_env = False
+    return session
+
+
 def _decode_text(resp: requests.Response) -> str:
     # Prefer declared encoding; portal is usually gb2312/gbk.
     enc = None
@@ -609,7 +615,13 @@ def login_once(
         r = session.get(url, timeout=timeout_sec, allow_redirects=True, headers=headers, verify=verify_tls)
         text = _decode_text(r)
     except requests.RequestException as e:
-        return LoginResult(ok=False, raw=str(e))
+        parsed = urlparse(url)
+        host = parsed.hostname or "unknown"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return LoginResult(
+            ok=False,
+            raw=f"门户请求未完成：{type(e).__name__}（{host}:{port}），未收到认证响应",
+        )
 
     data = _parse_jsonp(text)
     if not data:
@@ -663,14 +675,34 @@ def login_credentials_rejected(result: LoginResult) -> bool:
     )
 
 
+def _host_in_portal(url: str) -> bool:
+    try:
+        host = urlparse(url).hostname or ""
+    except Exception:
+        return False
+    portal_hosts = {"portal.csu.edu.cn", "10.1.1.1", "10.255.254.11"}
+    return host in portal_hosts
+
+
 def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
     # Only accept known probe payloads. A captive portal can return HTTP 200
     # with arbitrary HTML/JavaScript, even without familiar login keywords.
     probes = [
-        ("http://www.msftconnecttest.com/connecttest.txt", b"Microsoft Connect Test"),
-        ("http://www.msftncsi.com/ncsi.txt", b"Microsoft NCSI"),
+        ("https://connectivitycheck.gstatic.com/generate_204", 204, None),
+        ("https://www.msftconnecttest.com/connecttest.txt", 200, b"Microsoft Connect Test"),
     ]
-    for url, expect in probes:
+    portal_markers = (
+        "eportal",
+        "portal.csu.edu.cn",
+        "drcom",
+        "校园网",
+        "上网认证",
+        "认证",
+        "登录",
+        "authentication required",
+        "network authentication",
+    )
+    for url, expected_status, expected_body in probes:
         try:
             r = session.get(
                 url, timeout=timeout_sec, allow_redirects=False,
@@ -678,9 +710,29 @@ def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
             )
         except requests.RequestException:
             continue
-        if r.status_code == 200 and r.url == url and (r.content or b"").strip() == expect:
-            return True
+        if _host_in_portal(r.url):
+            continue
+        # A successful TLS connection to the probe host prevents a captive
+        # portal's unrelated HTTP 200 page from being mistaken for internet.
+        if urlparse(r.url).hostname != urlparse(url).hostname:
+            continue
+        if r.status_code != expected_status:
+            continue
+        if expected_body is not None and expected_body not in (r.content or b""):
+            continue
+        text = _decode_text(r)[:2000].lower()
+        if any(marker in text for marker in portal_markers):
+            continue
+        return True
     return False
+
+
+def internet_is_confirmed(session: requests.Session, timeout_sec: float = 3.0, probe=None) -> bool:
+    probe = probe or test_internet
+    if probe(session, timeout_sec=timeout_sec):
+        return True
+    time.sleep(0.5)
+    return probe(session, timeout_sec=timeout_sec)
 
 
 def redact_login_url(url: str) -> str:

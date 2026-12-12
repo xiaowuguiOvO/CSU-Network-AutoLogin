@@ -37,6 +37,7 @@ from .paths import config_path, log_path
 from .portal import (
     build_login_url,
     build_login_url_v4,
+    create_direct_session,
     get_all_portal_defaults,
     get_portal_defaults,
     login_once,
@@ -707,9 +708,7 @@ class MainWindow(QMainWindow):
         self.append_log("探测IP...")
 
         def fn():
-            import requests
-
-            s = requests.Session()
+            s = create_direct_session()
             defaults, probe_url, login_url, _, _, _ = self._resolve_portal_settings(cfg)
             fallback_host = None
             if login_url:
@@ -741,9 +740,7 @@ class MainWindow(QMainWindow):
         self.append_log("连接测试...")
 
         def fn():
-            import requests
-
-            s = requests.Session()
+            s = create_direct_session()
             defaults, probe_url, login_url, js_version, extra_params, referer = self._resolve_portal_settings(cfg)
             fallback_host = None
             if login_url:
@@ -821,6 +818,14 @@ class MainWindow(QMainWindow):
             if isinstance(obj, dict) and obj.get("credentials_rejected"):
                 self.append_log("测试登录：账号或密码错误，请检查后重试")
                 self.set_status("认证失败：账号或密码错误")
+                return
+            if (
+                isinstance(obj, dict)
+                and isinstance(obj.get("raw"), str)
+                and obj["raw"].startswith("门户请求未完成：")
+            ):
+                self.append_log(f"测试登录：{obj['raw']}")
+                self.set_status("连接失败")
                 return
             if isinstance(obj, dict) and obj.get("portal_authenticated"):
                 self.append_log("测试登录：当前 IP 已在线，门户未验证本次输入的密码")

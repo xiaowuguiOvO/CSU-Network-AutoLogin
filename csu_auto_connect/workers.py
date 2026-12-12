@@ -10,7 +10,9 @@ from .config import Config
 from .portal import (
     build_login_url,
     build_login_url_v4,
+    create_direct_session,
     get_portal_defaults,
+    internet_is_confirmed,
     login_once,
     login_already_online,
     login_credentials_rejected,
@@ -43,7 +45,7 @@ class AutoConnectWorker(QObject):
         super().__init__()
         self._cfg = cfg
         self._stop = threading.Event()
-        self._session = requests.Session()
+        self._session = create_direct_session()
 
     def update_config(self, cfg: Config) -> None:
         self._cfg = cfg
@@ -80,7 +82,7 @@ class AutoConnectWorker(QObject):
 
                     if validated and cfg.mode == "detect":
                         # In detect mode, skip login if already online.
-                        if test_internet(self._session, timeout_sec=3.0):
+                        if internet_is_confirmed(self._session, timeout_sec=3.0, probe=test_internet):
                             self.status.emit("在线")
                             self._stop.wait(interval)
                             continue
